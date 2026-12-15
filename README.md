@@ -102,4 +102,63 @@ Alternatively, place local overrides in `src/main/resources/application-local.pr
 ## Checks Performed & API Collection
 - Automated unit and MockMvc controller/service tests cover Developer and Project CRUD, `PUT` vs `PATCH` behavior, skill searches, `projects/developer/{developerId}`, `404`/`409`/`400` responses, and DTO boundary isolation.
 - A ready-to-import Postman collection is included at [DevConnect.postman_collection.json](DevConnect.postman_collection.json) covering all endpoints, matching/non-matching skill searches, unknown ID checks, and duplicate conflict cases.
-- Note: End-to-end live startup against a local PostgreSQL server requires creating the `devconnectc` database/user locally and setting `DB_PASSWORD`.
+
+### Live Verification Against PostgreSQL (16 Dec 2026)
+
+Run against a local PostgreSQL 19.0 server (`localhost:5432`, database `devconnectc`, user `devconnect_c`) with the app started by `.\mvnw.cmd spring-boot:run` and `DB_PASSWORD` supplied only through the environment. The database was empty at the start; Hibernate created the tables `developers`, `skills`, `developer_skills`, `projects`, `project_skills`, `project_tech_stack` and `project_members`. Requests were sent over HTTP to `http://localhost:8080` using the same bodies as the Postman collection. All 25 checks returned the expected status.
+
+**Health**
+
+| Request | Expected | Observed | Result |
+|---|---|---|---|
+| `GET /health` | `200` | `200` | Liveness text returned |
+| `GET /api/v1/status` | `200` | `200` | `Status: Running`, `Service: DevConnect`, `Version: 1.0.0` |
+
+**Developer module**
+
+| Request | Expected | Observed | Result |
+|---|---|---|---|
+| `POST /api/v1/developers` (Alice) | `201` | `201` | Created with `id=1`, server-set `createdAt` |
+| `POST /api/v1/developers` (Bob) | `201` | `201` | Created with `id=2` |
+| `POST /api/v1/developers` (same email + phone) | `409` | `409` | `{"error":"Developer with the same email or phone number already exists"}` |
+| `GET /api/v1/developers` | `200` | `200` | 2 developers |
+| `GET /api/v1/developers/1` | `200` | `200` | Only the `DeveloperResponse` fields listed above |
+| `GET /api/v1/developers/999999` | `404` | `404` | Empty body |
+| `GET /api/v1/developers/search?skill=java` | `200` | `200` | Only developer `1` (case-insensitive match on `Java`) |
+| `GET /api/v1/developers/search?skill=Cobol` | `200` | `200` | `[]` |
+| `PUT /api/v1/developers/1` | `200` | `200` | Name, bio, city (`Hyderabad`), skills (`Java, Spring Boot, Docker`) replaced; `linkedInUrl` cleared to `null`; `id` kept |
+| `PATCH /api/v1/developers/1` with `{"city":"Mumbai"}` | `200` | `200` | `city=Mumbai`; name, email, phone, bio, skills, `yearsOfExperience`, `githubUrl` and `createdAt` unchanged |
+
+**Project module**
+
+| Request | Expected | Observed | Result |
+|---|---|---|---|
+| `POST /api/v1/projects` (`ownerId=1`, member `2` as `MEMBER`) | `201` | `201` | Created with `projectId=1`, owner summary `id=1`, one member |
+| `POST /api/v1/projects` (same title, same owner) | `409` | `409` | `{"error":"Project with the same title already exists for this owner"}` |
+| `POST /api/v1/projects` (`ownerId=999999`) | `404` | `404` | `{"error":"Owner developer not found with id: 999999"}` |
+| `GET /api/v1/projects` | `200` | `200` | 1 project |
+| `GET /api/v1/projects/1` | `200` | `200` | Only the `ProjectResponse` fields; `owner` is `{id, name, email}`, members are `{developerId, developerName, role, joinedAt}` — no nested entity graph |
+| `GET /api/v1/projects/999999` | `404` | `404` | Empty body |
+| `GET /api/v1/projects/search?skill=postgresql` | `200` | `200` | Project `1` once (matched through `techStack`, no duplicates) |
+| `GET /api/v1/projects/search?skill=Haskell` | `200` | `200` | `[]` |
+| `GET /api/v1/projects/developer/1` (owner) | `200` | `200` | Project `1` |
+| `GET /api/v1/projects/developer/2` (member) | `200` | `200` | Project `1` |
+| `GET /api/v1/projects/developer/999999` | `404` | `404` | `{"error":"Developer not found with id: 999999"}` |
+| `PUT /api/v1/projects/1` | `200` | `200` | Title `DevConnect API v2`, `techStack` `Java, Spring Boot`, member role changed to `MENTOR`; `projectId` kept |
+| `PATCH /api/v1/projects/1` with `{"projectDescription":"Patched description only"}` | `200` | `200` | Description changed; title, owner, skills, `techStack`, `gitHubUrl`, member role and `projectCreatedAt` unchanged |
+
+**Persistence across restart**
+
+The application process was stopped (port `8080` confirmed closed) and started again against the same database. After the restart:
+
+| Request | Observed | Result |
+|---|---|---|
+| `GET /api/v1/developers/1` | `200` | JSON byte-for-byte identical to the response before the restart (`city=Mumbai`, name `Alice Sharma Updated`) |
+| `GET /api/v1/projects/1` | `200` | JSON byte-for-byte identical to the response before the restart (title `DevConnect API v2`, description `Patched description only`, member role `MENTOR`) |
+| `GET /api/v1/developers` | `200` | 2 developers |
+| `GET /api/v1/projects` | `200` | 1 project |
+| `GET /api/v1/projects/developer/2` | `200` | 1 project |
+| `GET /api/v1/developers/search?skill=docker` | `200` | 1 developer (skill added by the `PUT` survived) |
+
+### Incomplete Work
+None known. Bean Validation annotations, global exception handling, authentication and pagination are out of scope for this lab and are not implemented; `404` responses for a missing developer or project by ID have an empty body.
